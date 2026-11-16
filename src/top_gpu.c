@@ -37,6 +37,7 @@
 #include "top_gpu.h"
 
 #include <dirent.h>
+#include <ctype.h>
 #include <fcntl.h>
 #include <linux/perf_event.h>
 #include <pthread.h>
@@ -63,6 +64,16 @@
 #define RADEON_SAMPLE_INTERVAL_NS 50000000L
 #define RADEON_GRBM_STATUS 0x8010
 #define RADEON_GUI_ACTIVE (1U << 31)
+#define NVIDIA_SAMPLE_INTERVAL_MS 1000
+
+typedef struct {
+    char pci_bus_id[32];
+    double usage;
+} NvidiaSample;
+
+static NvidiaSample nvidia_samples[TOP_MAX_GPUS];
+static int nvidia_sample_count;
+static long long nvidia_sampled_at_ms = -1;
 
 /* --- reading helpers ------------------------------------------------------- */
 
@@ -116,9 +127,57 @@ static void read_driver_name(const char *card, char *out, size_t size) {
     top_gpu_driver_from_link(target, out, size);
 }
 
-/* A card's label for the panel: the vendor and the driver. */
+/* Look up the human-readable PCI device name without requiring lspci at run
+   time. pci.ids is shipped by pciutils on Debian systems. */
+static int read_pci_device_name(unsigned long vendor, unsigned long device,
+                                char *out, size_t size) {
+    static const char *const paths[] = {
+        "/usr/share/misc/pci.ids",
+        "/usr/share/hwdata/pci.ids",
+        "/usr/share/pci.ids",
+    };
+    FILE *file = NULL;
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        file = fopen(paths[i], "r");
+        if (file) break;
+    }
+    if (!file) return -1;
+
+    char line[512];
+    int in_vendor = 0;
+    int found = 0;
+    while (fgets(line, sizeof(line), file)) {
+        if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
+        if (line[0] != '\t') {
+            char *end = NULL;
+            unsigned long id = strtoul(line, &end, 16);
+            in_vendor = end != line && id == vendor &&
+                        (*end == ' ' || *end == '\t');
+            continue;
+        }
+        if (!in_vendor || line[1] == '\t') continue;
+        char *name = NULL;
+        unsigned long id = strtoul(line + 1, &name, 16);
+        if (name == line + 1 || id != device ||
+            (*name != ' ' && *name != '\t')) {
+            continue;
+        }
+        while (*name == ' ' || *name == '\t') name++;
+        name[strcspn(name, "\r\n")] = '\0';
+        if (*name) {
+            snprintf(out, size, "%s", name);
+            found = 1;
+        }
+        break;
+    }
+    fclose(file);
+    return found ? 0 : -1;
+}
+
+/* A card's label for the panel: its model when pci.ids is available, otherwise
+   the vendor, followed by the kernel driver. */
 static void make_label(char *out, size_t size, unsigned long vendor,
-                       const char *driver) {
+                       const char *model, const char *driver) {
     const char *vendor_name = "GPU";
     if (vendor == 0x1002) {
         vendor_name = "AMD GPU";
@@ -127,7 +186,14 @@ static void make_label(char *out, size_t size, unsigned long vendor,
     } else if (vendor == 0x10de) {
         vendor_name = "NVIDIA GPU";
     }
-    snprintf(out, size, "%s (%s)", vendor_name, driver);
+    char label[TOP_NAME];
+    snprintf(label, sizeof(label), "%s (%s)",
+             model && model[0] ? model : vendor_name, driver);
+    if (size == 0) return;
+    size_t length = strlen(label);
+    if (length >= size) length = size - 1;
+    memmove(out, label, length);
+    out[length] = '\0';
 }
 
 /* --- per-card reader state ------------------------------------------------- */
@@ -234,6 +300,81 @@ static long long now_millis(void) {
     struct timespec time;
     clock_gettime(CLOCK_MONOTONIC, &time);
     return (long long)time.tv_sec * 1000 + time.tv_nsec / 1000000;
+}
+
+static int normalize_pci_bus_id(const char *input, char out[32]) {
+    if (!input || !input[0]) return -1;
+    while (isspace((unsigned char)*input)) input++;
+    unsigned int domain, bus, device, function;
+    if (sscanf(input, "%x:%x:%x.%x", &domain, &bus, &device, &function) != 4 ||
+        bus > 0xff || device > 0x1f || function > 7) {
+        return -1;
+    }
+    snprintf(out, 32, "%08x:%02x:%02x.%x", domain, bus, device, function);
+    return 0;
+}
+
+static int card_pci_bus_id(const char *card, char out[32]) {
+    char path[TOP_TEXT];
+    snprintf(path, sizeof(path), DRM_DIR "/%.16s/device", card);
+    char target[TOP_TEXT];
+    ssize_t length = readlink(path, target, sizeof(target) - 1);
+    if (length <= 0) return -1;
+    target[length] = '\0';
+    const char *bdf = strrchr(target, '/');
+    return normalize_pci_bus_id(bdf ? bdf + 1 : target, out);
+}
+
+static void refresh_nvidia_samples(void) {
+    long long now = now_millis();
+    if (nvidia_sampled_at_ms >= 0 &&
+        now - nvidia_sampled_at_ms < NVIDIA_SAMPLE_INTERVAL_MS) {
+        return;
+    }
+    nvidia_sampled_at_ms = now;
+    nvidia_sample_count = 0;
+
+    FILE *query = popen(
+        "nvidia-smi --query-gpu=pci.bus_id,utilization.gpu "
+        "--format=csv,noheader,nounits 2>/dev/null", "r");
+    if (!query) return;
+
+    char line[256];
+    while (fgets(line, sizeof(line), query) &&
+           nvidia_sample_count < TOP_MAX_GPUS) {
+        char *comma = strchr(line, ',');
+        if (!comma) continue;
+        *comma++ = '\0';
+        char pci_bus_id[32];
+        if (normalize_pci_bus_id(line, pci_bus_id) != 0) continue;
+        while (isspace((unsigned char)*comma)) comma++;
+        char *end = NULL;
+        double usage = strtod(comma, &end);
+        if (end == comma || usage < 0.0 || usage > 100.0) continue;
+        while (isspace((unsigned char)*end)) end++;
+        if (*end) continue;
+        NvidiaSample *sample = &nvidia_samples[nvidia_sample_count++];
+        snprintf(sample->pci_bus_id, sizeof(sample->pci_bus_id), "%s",
+                 pci_bus_id);
+        sample->usage = usage;
+    }
+    int status = pclose(query);
+    if (status != 0) nvidia_sample_count = 0;
+}
+
+static int sample_nvidia(TopGpuDevice *device) {
+    char pci_bus_id[32];
+    if (card_pci_bus_id(device->card, pci_bus_id) != 0) return -1;
+    refresh_nvidia_samples();
+    for (int i = 0; i < nvidia_sample_count; i++) {
+        if (strcmp(nvidia_samples[i].pci_bus_id, pci_bus_id) != 0) continue;
+        device->usage = nvidia_samples[i].usage;
+        device->present = 1;
+        device->has_reading = 1;
+        device->status = TOP_GPU_STATUS_READY;
+        return 0;
+    }
+    return -1;
 }
 
 /* The i915 engine reading: for each engine, how much its counter grew over the
@@ -568,6 +709,10 @@ static void sample_device(TopGpuDevice *device, GpuReader *reader) {
     if (sample_percent(device->card, device) == 0) {
         return;
     }
+    if (strcmp(device->driver, "nvidia") == 0 &&
+        sample_nvidia(device) == 0) {
+        return;
+    }
     if (sample_radeon_registers(device, reader) == 0) {
         return;
     }
@@ -608,8 +753,16 @@ static int discover_devices(TopGpu *gpu) {
         unsigned long vendor = 0;
         read_hex(path, &vendor);   /* a card with no vendor file is still listed */
 
+        snprintf(path, sizeof(path), DRM_DIR "/%.16s/device/device",
+             entry->d_name);
+        unsigned long device_id = 0;
+        read_hex(path, &device_id);
+        char model[TOP_NAME] = "";
+        (void)read_pci_device_name(vendor, device_id, model, sizeof(model));
+
         read_driver_name(entry->d_name, device->driver, sizeof(device->driver));
-        make_label(device->name, sizeof(device->name), vendor, device->driver);
+        make_label(device->name, sizeof(device->name), vendor, model,
+               device->driver);
         device->present = 0;
         device->has_reading = 0;
         device->usage = 0.0;

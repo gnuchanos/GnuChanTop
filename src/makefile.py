@@ -43,7 +43,7 @@ DESKTOP_ENTRY = Path("/usr/share/applications/GnuChanTop.desktop")
 
 # The settings file, installed into the user's own config directory only when
 # neither the current nor legacy settings file exists.
-CONFIG_SOURCE = ROOT / "GnuChanTop_config" / "GnuChanTop.conf"
+CONFIG_SOURCE = ROOT / "config" / "config.conf"
 CONFIG_DIR_NAME = "GnuChanTop"
 CONFIG_FILE_NAME = "GnuChanTop.conf"
 LEGACY_CONFIG_FILE_NAME = "GnuChanTop.py"
@@ -236,7 +236,7 @@ def install(binary: Path) -> None:
     DESKTOP_ENTRY.write_text(
         "[Desktop Entry]\n"
         "Type=Application\n"
-        "Name=GnuChanTop\n"
+        "Name=GnuChan Top\n"
         "Comment=Terminal system monitor\n"
         "Exec=GnuChanTop\n"
         "Terminal=true\n",
