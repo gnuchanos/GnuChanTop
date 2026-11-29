@@ -21,11 +21,19 @@
 
 /* --- the defaults ---------------------------------------------------------- */
 
+static void set_rgb(unsigned char out[3], int r, int g, int b) {
+    out[0] = (unsigned char)r; out[1] = (unsigned char)g; out[2] = (unsigned char)b;
+}
+
 void top_config_defaults(TopConfig *config) {
     config->update_time = 1.0;
     config->proc_limit = 200;
     config->show_gpu = 1;
     config->sort = TOP_SORT_CPU;
+    set_rgb(config->accent, 0xc7, 0x7d, 0xff);
+    set_rgb(config->dim, 0x9d, 0x7b, 0xba);
+    set_rgb(config->cpu_color, 0xc7, 0x7d, 0xff);
+    set_rgb(config->gpu_color, 0xe0, 0xc3, 0xfc);
     config->error[0] = '\0';
 }
 
@@ -120,6 +128,14 @@ static int parse_bool(const char *value, int *out) {
     return -1;
 }
 
+static int parse_hex_color(const char *text, unsigned char out[3]) {
+    if (!text || text[0] != '#' || strlen(text) != 7) return -1;
+    unsigned int r, g, b;
+    if (sscanf(text + 1, "%02x%02x%02x", &r, &g, &b) != 3) return -1;
+    out[0] = (unsigned char)r; out[1] = (unsigned char)g; out[2] = (unsigned char)b;
+    return 0;
+}
+
 /* --- the file -------------------------------------------------------------- */
 
 /* The path the settings are read from, or an empty string when HOME is not set.
@@ -139,6 +155,33 @@ static void config_path(char *out, size_t size) {
     out[0] = '\0';
 }
 
+
+static void apply_system_theme(TopConfig *config) {
+    typedef struct { const char *name; unsigned char a[3]; unsigned char d[3]; unsigned char c[3]; unsigned char g[3]; } P;
+    static const P presets[] = {
+        {"Purple",{0xc7,0x7d,0xff},{0x9d,0x7b,0xba},{0xc7,0x7d,0xff},{0xe0,0xc3,0xfc}},
+        {"Black",{0xc4,0xc4,0xc4},{0xb8,0xb8,0xb8},{0xc4,0xc4,0xc4},{0xf5,0xf5,0xf5}},
+        {"White",{0x41,0x41,0x41},{0x5a,0x5a,0x5a},{0x41,0x41,0x41},{0x17,0x17,0x17}},
+        {"Gray",{0xa0,0xa0,0xa0},{0xb8,0xb8,0xb8},{0xa0,0xa0,0xa0},{0xf5,0xf5,0xf5}},
+        {"Blue",{0x55,0xa5,0xff},{0xb9,0xb3,0xbf},{0x55,0xa5,0xff},{0xa8,0xd4,0xff}},
+        {"Green",{0x5b,0xd2,0x7a},{0xb9,0xb3,0xbf},{0x5b,0xd2,0x7a},{0xae,0xee,0xbd}},
+        {"Orange",{0xff,0x9c,0x52},{0xb9,0xb3,0xbf},{0xff,0x9c,0x52},{0xff,0xcc,0xa8}},
+        {"Yellow",{0xe7,0xc4,0x3c},{0xb9,0xb3,0xbf},{0xe7,0xc4,0x3c},{0xf5,0xe1,0x99}},
+        {"Red",{0xff,0x66,0x78},{0xb9,0xb3,0xbf},{0xff,0x66,0x78},{0xff,0xb3,0xbc}},
+        {"Pink",{0xff,0x78,0xb7},{0xb9,0xb3,0xbf},{0xff,0x78,0xb7},{0xff,0xb9,0xdc}},
+    };
+    char sys[1024]; const char *xdg=getenv("XDG_CONFIG_HOME"), *home=getenv("HOME");
+    if(xdg&&*xdg) snprintf(sys,sizeof(sys),"%s/GnuChanSettings/system.conf",xdg);
+    else if(home&&*home) snprintf(sys,sizeof(sys),"%s/.config/GnuChanSettings/system.conf",home);
+    else return;
+    FILE *f=fopen(sys,"r"); if(!f) return; char line[512],name[64]="Purple";
+    while(fgets(line,sizeof(line),f)){char *q=line; while(*q==' '||*q=='\t')q++; if(strncmp(q,"ThemeColor",10)!=0) continue; char *eq=strchr(q,'='); if(!eq) continue; char *v=eq+1; while(*v==' '||*v=='\t'||*v=='"'||*v=='\'')v++; size_t n=strcspn(v," \t\r\n\"'#;,"); if(n>0&&n<sizeof(name)){memcpy(name,v,n);name[n]='\0';} break;}
+    fclose(f);
+    for(size_t i=0;i<sizeof(presets)/sizeof(presets[0]);i++){ if(strcmp(presets[i].name,name)!=0) continue;
+        memcpy(config->accent,presets[i].a,3); memcpy(config->dim,presets[i].d,3);
+        memcpy(config->cpu_color,presets[i].c,3); memcpy(config->gpu_color,presets[i].g,3);
+        return; }
+}
 int top_config_load(TopConfig *config) {
     top_config_defaults(config);
 
@@ -211,11 +254,20 @@ int top_config_load(TopConfig *config) {
             if (top_sort_from_name(value, &key_value) == 0) {
                 config->sort = key_value;
             }
+        } else if (strcmp(key, "Accent") == 0) {
+            parse_hex_color(value, config->accent);
+        } else if (strcmp(key, "Dim") == 0) {
+            parse_hex_color(value, config->dim);
+        } else if (strcmp(key, "CpuColor") == 0) {
+            parse_hex_color(value, config->cpu_color);
+        } else if (strcmp(key, "GpuColor") == 0) {
+            parse_hex_color(value, config->gpu_color);
         }
         /* Any other key is a setting this version does not know, which is not
            an error: a newer file than the program is expected to keep working. */
     }
 
     fclose(file);
+    apply_system_theme(config);
     return 0;
 }

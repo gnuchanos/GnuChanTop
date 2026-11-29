@@ -25,6 +25,10 @@ typedef struct {
     int       proc_limit;    /* most processes listed */
     int       show_gpu;      /* draw the GPU half of the top bar */
     TopSortKey sort;         /* the column the list is ordered by */
+    unsigned char accent[3];
+    unsigned char dim[3];
+    unsigned char cpu_color[3];
+    unsigned char gpu_color[3];
     char      error[TOP_TEXT]; /* why the file could not be read, if it could not */
 } TopConfig;
 

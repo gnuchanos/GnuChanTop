@@ -21,22 +21,12 @@
 #include <stdio.h>
 #include <string.h>
 
-/* The palette, the desktop's violet. */
-#define ACCENT_R 0xa8
-#define ACCENT_G 0x55
-#define ACCENT_B 0xf7
-#define DIM_R    0xb7
-#define DIM_G    0x8e
-#define DIM_B    0xd6
-#define CPU_R    0xa8
-#define CPU_G    0x55
-#define CPU_B    0xf7
-#define GPU_R    0xc7
-#define GPU_G    0x7d
-#define GPU_B    0xff
-#define ERR_R    0xff
-#define ERR_G    0x5c
-#define ERR_B    0x5c
+/* The palette, themed from config. */
+static int ACCENT_R = 0xa8, ACCENT_G = 0x55, ACCENT_B = 0xf7;
+static int DIM_R    = 0xb7, DIM_G    = 0x8e, DIM_B    = 0xd6;
+static int CPU_R    = 0xa8, CPU_G    = 0x55, CPU_B    = 0xf7;
+static int GPU_R    = 0xc7, GPU_G    = 0x7d, GPU_B    = 0xff;
+static int ERR_R    = 0xff, ERR_G    = 0x5c, ERR_B    = 0x5c;
 
 /* The height of the top band in rows: a title row and the graph under it. */
 #define PANEL_ROWS 6
@@ -297,6 +287,12 @@ static void draw_gpu_line(int row, int left, int width,
 /* --- the whole frame ------------------------------------------------------- */
 
 void top_draw_frame(const TopFrame *frame) {
+    if (frame->config) {
+        ACCENT_R = frame->config->accent[0]; ACCENT_G = frame->config->accent[1]; ACCENT_B = frame->config->accent[2];
+        DIM_R = frame->config->dim[0]; DIM_G = frame->config->dim[1]; DIM_B = frame->config->dim[2];
+        CPU_R = frame->config->cpu_color[0]; CPU_G = frame->config->cpu_color[1]; CPU_B = frame->config->cpu_color[2];
+        GPU_R = frame->config->gpu_color[0]; GPU_G = frame->config->gpu_color[1]; GPU_B = frame->config->gpu_color[2];
+    }
     int width = frame->size.cols;
     int rows = frame->size.rows;
     if (width < 60 || rows < 14) {
